@@ -12,7 +12,9 @@ if (isMainThread) {
             NfaDetails, NfaVendorData, NfaVendorItemsDetails, NfaWorkflowHistory, NfaVendorDueDeligenceDetails, NfaVendorDueDeligenceDetailsGrade, RulesApprovers
         } = this.entities;
         var NfaAriba = await cds.connect.to("NfaAriba")
-
+        this.before('READ', 'NfaDetails', (req) => {
+            console.log('Logged in as:', req.user.id); // prints email
+        });
         ///////////////////////////////////////Ariba URLS////////////////////////////////////////////
         //sourcing project api's Base
         const SourcingProjectBase = {
@@ -2531,152 +2533,384 @@ if (isMainThread) {
                         }
                         //debugger
 
+                        // const approverRulesData = await SELECT.from(RulesApprovers);
+
+                        // // Filter for hrData, jobData, and defaultData
+                        // const hrData = approverRulesData.filter(item => item.ruleName === 'Hr');
+                        // const jobData = approverRulesData.filter(item => item.ruleName === 'Job');
+                        // const defaultDataLevel1 = approverRulesData.filter(item => item.ruleName === 'default' && item.level === 1);
+                        // const defaultDataLevel2 = approverRulesData.filter(item => item.ruleName === 'default' && item.level === 2);
+                        // // Initialize sets to track EmployeeID per level
+                        // const level1EmployeeIDs = new Set();
+                        // const level2EmployeeIDs = new Set();
+                        // Advanced Workflow Approval Logic - Highly Dynamic & Configurable
+
                         const approverRulesData = await SELECT.from(RulesApprovers);
 
-                        // Filter for hrData, jobData, and defaultData
-                        const hrData = approverRulesData.filter(item => item.ruleName === 'Hr');
-                        const jobData = approverRulesData.filter(item => item.ruleName === 'Job');
-                        const defaultDataLevel1 = approverRulesData.filter(item => item.ruleName === 'default' && item.level === 1);
-                        const defaultDataLevel2 = approverRulesData.filter(item => item.ruleName === 'default' && item.level === 2);
-                        // Initialize sets to track EmployeeID per level
-                        const level1EmployeeIDs = new Set();
-                        const level2EmployeeIDs = new Set();
+                        // Configuration: Define rule priority and fallback strategy
 
-                        if (isHr && isJob) {
-                            // Both HR and Job are present
-                            if (hrData.length > 0 && jobData.length > 0 && defaultDataLevel1.length > 0 && defaultDataLevel2.length > 0) {
-                                // Level 1: HR Data
-                                hrData.forEach(item => {
-                                    if (!level1EmployeeIDs.has(item.EmployeeID)) {
-                                        level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
-                                        WorkflowHistory.push({
-                                            NfaNumber: DocId,
-                                            level: 1,
-                                            EmployeeID: item.EmployeeID,
-                                            EmployeeName: item.EmployeeName,
-                                        });
-                                    }
-                                });
+                        const APPROVAL_CONFIG = {
 
-                                // Level 1: Job Data
-                                jobData.forEach(item => {
-                                    if (!level1EmployeeIDs.has(item.EmployeeID)) {
-                                        level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
-                                        WorkflowHistory.push({
-                                            NfaNumber: DocId,
-                                            level: 1,
-                                            EmployeeID: item.EmployeeID,
-                                            EmployeeName: item.EmployeeName,
-                                        });
-                                    }
-                                });
+                            rulePriority: ['Hr', 'Job', 'default'], // Order of preference for approval rules
 
-                                // Level 2: Default Data
-                                defaultDataLevel2.forEach(item => {
-                                    if (!level2EmployeeIDs.has(item.EmployeeID)) {
-                                        level2EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 2
-                                        WorkflowHistory.push({
+                            useDuplicatesPrevention: true,           // Prevent same EmployeeID at same level
+
+                            fallbackToDefault: true,                 // Use default if specific rules are empty
+
+                            skipEmptyLevels: true,                   // Skip levels with no applicable rules
+
+                        };
+
+                        // Group data by ruleName and level
+
+                        const groupByLevelAndRule = (data) => {
+
+                            const grouped = {};
+
+                            data.forEach(item => {
+
+                                const key = `level_${item.level}`;
+
+                                if (!grouped[key]) grouped[key] = {};
+
+                                if (!grouped[key][item.ruleName]) grouped[key][item.ruleName] = [];
+
+                                grouped[key][item.ruleName].push(item);
+
+                            });
+
+                            return grouped;
+
+                        };
+
+                        const rulesByLevelAndRule = groupByLevelAndRule(approverRulesData);
+
+                        // Helper: Build approval entries with duplicate prevention
+
+                        const buildApprovalEntries = (level, approvers) => {
+
+                            const entries = [];
+
+                            const usedEmployeeIds = new Set();
+
+                            approvers.forEach(item => {
+
+                                if (APPROVAL_CONFIG.useDuplicatesPrevention) {
+
+                                    if (!usedEmployeeIds.has(item.EmployeeID)) {
+
+                                        usedEmployeeIds.add(item.EmployeeID);
+
+                                        entries.push({
+
                                             NfaNumber: DocId,
-                                            level: 2,
+
+                                            level: level,
+
                                             EmployeeID: item.EmployeeID,
+
                                             EmployeeName: item.EmployeeName,
+
+                                            ApprovalStatus: 'Pending', // Optional: Add status tracking
+
+                                            CreatedAt: new Date(),     // Optional: Add timestamp
+
                                         });
+
                                     }
-                                });
+
+                                } else {
+
+                                    entries.push({
+
+                                        NfaNumber: DocId,
+
+                                        level: level,
+
+                                        EmployeeID: item.EmployeeID,
+
+                                        EmployeeName: item.EmployeeName,
+
+                                    });
+
+                                }
+
+                            });
+
+                            return entries;
+
+                        };
+
+                        // Helper: Get approvers for a level based on priority rules
+
+                        const getApproversForLevel = (levelData, rulePriority) => {
+
+                            for (const ruleName of rulePriority) {
+
+                                if (levelData && levelData[ruleName] && levelData[ruleName].length > 0) {
+
+                                    return levelData[ruleName];
+
+                                }
+
                             }
-                        } else if (isHr) {
-                            // Only HR is present
-                            if (hrData.length > 0 && defaultDataLevel1.length > 0 && defaultDataLevel2.length > 0) {
-                                // Level 1: HR Data
-                                hrData.forEach(item => {
-                                    if (!level1EmployeeIDs.has(item.EmployeeID)) {
-                                        level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
-                                        WorkflowHistory.push({
-                                            NfaNumber: DocId,
-                                            level: 1,
-                                            EmployeeID: item.EmployeeID,
-                                            EmployeeName: item.EmployeeName,
-                                        });
-                                    }
-                                });
 
-                                // Level 2: Default Data
-                                defaultDataLevel2.forEach(item => {
-                                    if (!level2EmployeeIDs.has(item.EmployeeID)) {
-                                        level2EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 2
-                                        WorkflowHistory.push({
-                                            NfaNumber: DocId,
-                                            level: 2,
-                                            EmployeeID: item.EmployeeID,
-                                            EmployeeName: item.EmployeeName,
-                                        });
-                                    }
-                                });
-                            }
-                        } else if (isJob) {
-                            // Only Job is present
-                            if (jobData.length > 0 && defaultDataLevel1.length > 0 && defaultDataLevel2.length > 0) {
-                                // Level 1: Job Data
-                                jobData.forEach(item => {
-                                    if (!level1EmployeeIDs.has(item.EmployeeID)) {
-                                        level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
-                                        WorkflowHistory.push({
-                                            NfaNumber: DocId,
-                                            level: 1,
-                                            EmployeeID: item.EmployeeID,
-                                            EmployeeName: item.EmployeeName,
-                                        });
-                                    }
-                                });
+                            return []; // No rule data found
 
-                                // Level 2: Default Data
-                                defaultDataLevel2.forEach(item => {
-                                    if (!level2EmployeeIDs.has(item.EmployeeID)) {
-                                        level2EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 2
-                                        WorkflowHistory.push({
-                                            NfaNumber: DocId,
-                                            level: 2,
-                                            EmployeeID: item.EmployeeID,
-                                            EmployeeName: item.EmployeeName,
-                                        });
-                                    }
-                                });
+                        };
+
+                        // Get all unique levels dynamically
+
+                        const uniqueLevels = Object.keys(rulesByLevelAndRule)
+
+                            .map(key => parseInt(key.split('_')[1]))
+
+                            .sort((a, b) => a - b);
+
+                        // Main processing
+
+                        const WorkflowHistory = [];
+
+                        const processingSummary = {
+
+                            totalLevels: uniqueLevels.length,
+
+                            processedLevels: 0,
+
+                            totalApprovers: 0,
+
+                            rulesUsedPerLevel: {}
+
+                        };
+
+                        uniqueLevels.forEach(level => {
+
+                            const levelData = rulesByLevelAndRule[`level_${level}`];
+
+                            // Get approvers based on priority
+
+                            const approvers = getApproversForLevel(levelData, APPROVAL_CONFIG.rulePriority);
+
+                            // Track which rule was used
+
+                            let ruleUsed = 'none';
+
+                            for (const rule of APPROVAL_CONFIG.rulePriority) {
+
+                                if (levelData && levelData[rule] && levelData[rule].length > 0) {
+
+                                    ruleUsed = rule;
+
+                                    break;
+
+                                }
+
                             }
+
+                            if (approvers.length > 0) {
+
+                                const entries = buildApprovalEntries(level, approvers);
+
+                                WorkflowHistory.push(...entries);
+
+                                processingSummary.processedLevels++;
+
+                                processingSummary.totalApprovers += entries.length;
+
+                                processingSummary.rulesUsedPerLevel[level] = ruleUsed;
+
+                                console.log(`✓ Level ${level}: Added ${entries.length} approvers using '${ruleUsed}' rule`);
+
+                            } else {
+
+                                console.warn(`⚠ Level ${level}: No applicable rules found${APPROVAL_CONFIG.skipEmptyLevels ? ' (skipped)' : ''}`);
+
+                            }
+
+                        });
+
+                        console.log('=== Workflow Processing Summary ===');
+
+                        console.log(JSON.stringify(processingSummary, null, 2));
+
+                        console.log('=== Final Workflow History ===');
+
+                        console.log(JSON.stringify(WorkflowHistory, null, 2));
+
+                        // Insert with validation
+
+                        if (WorkflowHistory.length > 0) {
+
+                            try {
+
+                                await INSERT.into(NfaWorkflowHistory).entries(WorkflowHistory);
+
+                                console.log(`✓ Successfully inserted ${WorkflowHistory.length} entries into NfaWorkflowHistory`);
+
+                            } catch (error) {
+
+                                console.error('✗ Error inserting workflow history:', error);
+
+                                throw error;
+
+                            }
+
                         } else {
-                            // Neither HR nor Job is present, use default data for both levels
-                            if (defaultDataLevel1.length > 0 && defaultDataLevel2.length > 0) {
-                                // Level 1: Default Data
-                                defaultDataLevel1.forEach(item => {
-                                    if (!level1EmployeeIDs.has(item.EmployeeID)) {
-                                        level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
-                                        WorkflowHistory.push({
-                                            NfaNumber: DocId,
-                                            level: 1,
-                                            EmployeeID: item.EmployeeID,
-                                            EmployeeName: item.EmployeeName,
-                                        });
-                                    }
-                                });
 
-                                // Level 2: Default Data
-                                defaultDataLevel2.forEach(item => {
-                                    if (!level2EmployeeIDs.has(item.EmployeeID)) {
-                                        level2EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 2
-                                        WorkflowHistory.push({
-                                            NfaNumber: DocId,
-                                            level: 2,
-                                            EmployeeID: item.EmployeeID,
-                                            EmployeeName: item.EmployeeName,
-                                        });
-                                    }
-                                });
-                            }
+                            console.warn('⚠ No approval entries to insert. Check your approval rules configuration.');
+
                         }
 
-                        console.log(WorkflowHistory); // Verify the result
-                        // Insert all entries at once
-                        await INSERT.into(NfaWorkflowHistory).entries(WorkflowHistory);
-                        console.log("Inserted Into WorkFlow History")
+                        // Export summary for further use if needed
+
+                        return {
+
+                            success: true,
+
+                            entriesInserted: WorkflowHistory.length,
+
+                            summary: processingSummary,
+
+                            data: WorkflowHistory
+
+                        };
+
+
+                        // if (isHr && isJob) {
+                        //     // Both HR and Job are present
+                        //     if (hrData.length > 0 && jobData.length > 0 && defaultDataLevel1.length > 0 && defaultDataLevel2.length > 0) {
+                        //         // Level 1: HR Data
+                        //         hrData.forEach(item => {
+                        //             if (!level1EmployeeIDs.has(item.EmployeeID)) {
+                        //                 level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
+                        //                 WorkflowHistory.push({
+                        //                     NfaNumber: DocId,
+                        //                     level: 1,
+                        //                     EmployeeID: item.EmployeeID,
+                        //                     EmployeeName: item.EmployeeName,
+                        //                 });
+                        //             }
+                        //         });
+
+                        //         // Level 1: Job Data
+                        //         jobData.forEach(item => {
+                        //             if (!level1EmployeeIDs.has(item.EmployeeID)) {
+                        //                 level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
+                        //                 WorkflowHistory.push({
+                        //                     NfaNumber: DocId,
+                        //                     level: 1,
+                        //                     EmployeeID: item.EmployeeID,
+                        //                     EmployeeName: item.EmployeeName,
+                        //                 });
+                        //             }
+                        //         });
+
+                        //         // Level 2: Default Data
+                        //         defaultDataLevel2.forEach(item => {
+                        //             if (!level2EmployeeIDs.has(item.EmployeeID)) {
+                        //                 level2EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 2
+                        //                 WorkflowHistory.push({
+                        //                     NfaNumber: DocId,
+                        //                     level: 2,
+                        //                     EmployeeID: item.EmployeeID,
+                        //                     EmployeeName: item.EmployeeName,
+                        //                 });
+                        //             }
+                        //         });
+                        //     }
+                        // } else if (isHr) {
+                        //     // Only HR is present
+                        //     if (hrData.length > 0 && defaultDataLevel1.length > 0 && defaultDataLevel2.length > 0) {
+                        //         // Level 1: HR Data
+                        //         hrData.forEach(item => {
+                        //             if (!level1EmployeeIDs.has(item.EmployeeID)) {
+                        //                 level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
+                        //                 WorkflowHistory.push({
+                        //                     NfaNumber: DocId,
+                        //                     level: 1,
+                        //                     EmployeeID: item.EmployeeID,
+                        //                     EmployeeName: item.EmployeeName,
+                        //                 });
+                        //             }
+                        //         });
+
+                        //         // Level 2: Default Data
+                        //         defaultDataLevel2.forEach(item => {
+                        //             if (!level2EmployeeIDs.has(item.EmployeeID)) {
+                        //                 level2EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 2
+                        //                 WorkflowHistory.push({
+                        //                     NfaNumber: DocId,
+                        //                     level: 2,
+                        //                     EmployeeID: item.EmployeeID,
+                        //                     EmployeeName: item.EmployeeName,
+                        //                 });
+                        //             }
+                        //         });
+                        //     }
+                        // } else if (isJob) {
+                        //     // Only Job is present
+                        //     if (jobData.length > 0 && defaultDataLevel1.length > 0 && defaultDataLevel2.length > 0) {
+                        //         // Level 1: Job Data
+                        //         jobData.forEach(item => {
+                        //             if (!level1EmployeeIDs.has(item.EmployeeID)) {
+                        //                 level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
+                        //                 WorkflowHistory.push({
+                        //                     NfaNumber: DocId,
+                        //                     level: 1,
+                        //                     EmployeeID: item.EmployeeID,
+                        //                     EmployeeName: item.EmployeeName,
+                        //                 });
+                        //             }
+                        //         });
+
+                        //         // Level 2: Default Data
+                        //         defaultDataLevel2.forEach(item => {
+                        //             if (!level2EmployeeIDs.has(item.EmployeeID)) {
+                        //                 level2EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 2
+                        //                 WorkflowHistory.push({
+                        //                     NfaNumber: DocId,
+                        //                     level: 2,
+                        //                     EmployeeID: item.EmployeeID,
+                        //                     EmployeeName: item.EmployeeName,
+                        //                 });
+                        //             }
+                        //         });
+                        //     }
+                        // } else {
+                        //     // Neither HR nor Job is present, use default data for both levels
+                        //     if (defaultDataLevel1.length > 0 && defaultDataLevel2.length > 0) {
+                        //         // Level 1: Default Data
+                        //         defaultDataLevel1.forEach(item => {
+                        //             if (!level1EmployeeIDs.has(item.EmployeeID)) {
+                        //                 level1EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 1
+                        //                 WorkflowHistory.push({
+                        //                     NfaNumber: DocId,
+                        //                     level: 1,
+                        //                     EmployeeID: item.EmployeeID,
+                        //                     EmployeeName: item.EmployeeName,
+                        //                 });
+                        //             }
+                        //         });
+
+                        //         // Level 2: Default Data
+                        //         defaultDataLevel2.forEach(item => {
+                        //             if (!level2EmployeeIDs.has(item.EmployeeID)) {
+                        //                 level2EmployeeIDs.add(item.EmployeeID); // Mark this EmployeeID as added for level 2
+                        //                 WorkflowHistory.push({
+                        //                     NfaNumber: DocId,
+                        //                     level: 2,
+                        //                     EmployeeID: item.EmployeeID,
+                        //                     EmployeeName: item.EmployeeName,
+                        //                 });
+                        //             }
+                        //         });
+                        //     }
+                        // }
+
+                        // console.log(WorkflowHistory); // Verify the result
+                        // // Insert all entries at once
+                        // await INSERT.into(NfaWorkflowHistory).entries(WorkflowHistory);
+                        // console.log("Inserted Into WorkFlow History")
 
                         // questions 
 
